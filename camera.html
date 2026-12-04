@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scan QR</title>
+<style>
+body{margin:0;background:#04122b;color:#eaf3ff;font:16px system-ui,Arial,sans-serif;text-align:center;padding:12px}
+video{width:100%;max-height:70vh;border:3px solid #22c55e;border-radius:14px;background:#000;margin:10px 0}
+select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #4b96e8;background:#14477e;color:#fff;margin:4px}
+</style>
+</head>
+<body>
+<b id="msg">Starting camera…</b>
+<video id="v" autoplay muted playsinline></video>
+<div><select id="cams" hidden></select><button onclick="window.close()">Close</button></div>
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js"></script>
+<script>
+(function () {
+  // This page only reads a QR and hands the text back to the tracker window that opened it. Nothing is stored or uploaded.
+  var $ = function (id) { return document.getElementById(id); };
+  var q = new URLSearchParams(location.hash.slice(1)), to = q.get('to') || '', nonce = q.get('n') || '';
+  var video = $('v'), canvas = document.createElement('canvas'), stream = null, done = false;
+  function say(t) { $('msg').textContent = t; }
+  if (!window.opener || !/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(to)) return say('Open this page with the Scan button in the tracker.');
+  if (!window.ZXingWASM) return say('Scanner library did not load. Check internet.');
+
+  function open(id) {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    var size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    if (id) size.deviceId = { exact: id }; else size.facingMode = { ideal: 'environment' };
+    return navigator.mediaDevices.getUserMedia({ video: size, audio: false }).then(function (s) {
+      stream = s; video.srcObject = s; say('Show the QR code to the camera');
+      return video.play();
+    });
+  }
+  function listCameras() {
+    return navigator.mediaDevices.enumerateDevices().then(function (all) {
+      var cams = all.filter(function (d) { return d.kind === 'videoinput'; });
+      if (cams.length < 2) return;
+      var current = stream.getVideoTracks()[0].getSettings().deviceId;
+      cams.forEach(function (c, i) { $('cams').add(new Option(c.label || 'Camera ' + (i + 1), c.deviceId, false, c.deviceId === current)); });
+      $('cams').hidden = false;
+      $('cams').onchange = function () { open(this.value).catch(fail); };
+    });
+  }
+  function read() {
+    if (done) return;
+    var next = function () { setTimeout(read, 200); };
+    if (!video.videoWidth) return next();
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    var x = canvas.getContext('2d', { willReadFrequently: true });
+    x.drawImage(video, 0, 0);
+    ZXingWASM.readBarcodes(x.getImageData(0, 0, canvas.width, canvas.height), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 }).then(function (r) {
+      if (!r.length || !r[0].text) return next();
+      done = true;
+      window.opener.postMessage({ type: 'tai-qr', nonce: nonce, text: r[0].text }, to);
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      say('Done');
+      window.close();
+    }).catch(next);
+  }
+  function fail(e) { say(e && e.name === 'NotAllowedError' ? 'Camera is blocked. Allow the camera for this page, then reload.' : 'No camera could be opened.'); }
+  open().then(listCameras).then(read).catch(fail);
+})();
+</script>
+</body>
+</html>
