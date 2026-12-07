@@ -6,31 +6,88 @@
 <title>Scan QR</title>
 <style>
 body{margin:0;background:#04122b;color:#eaf3ff;font:16px system-ui,Arial,sans-serif;text-align:center;padding:12px}
-video{width:100%;max-height:70vh;border:3px solid #22c55e;border-radius:14px;background:#000;margin:10px 0}
-select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #4b96e8;background:#14477e;color:#fff;margin:4px}
+video{width:100%;max-height:60vh;border:3px solid #22c55e;border-radius:14px;background:#000;margin:10px 0}
+select,button,input{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #4b96e8;background:#14477e;color:#fff;margin:4px}
+input{background:#05152e;flex:1;min-width:0}
+.row{display:flex;align-items:center;max-width:640px;margin:0 auto}
+.hint{color:#9db6d6;font-size:14px;margin:4px 0 8px}
+#msg.busy{color:#ffd21f}
 </style>
 </head>
 <body>
 <b id="msg">Starting camera…</b>
 <video id="v" autoplay muted playsinline></video>
-<div><select id="cams" hidden></select><button onclick="window.close()">Close</button></div>
+<div class="hint">Show the QR to the camera, or pull the trigger of the 2D scanner.</div>
+<form id="form" class="row" hidden><input id="code" autocomplete="off" placeholder="Or type the route sheet number"><button>OK</button></form>
+<div><select id="cams" hidden></select><button type="button" id="close">Close</button></div>
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js"></script>
 <script>
 (function () {
-  // This page only reads a QR and hands the text back to the tracker window that opened it. Nothing is stored or uploaded.
+  // This page only reads a QR (camera, 2D scanner or typed number) and hands the text back to the tracker window
+  // that opened it. Nothing is stored or uploaded.
   var $ = function (id) { return document.getElementById(id); };
   var q = new URLSearchParams(location.hash.slice(1)), to = q.get('to') || '', nonce = q.get('n') || '';
   var video = $('v'), canvas = document.createElement('canvas'), stream = null, done = false;
-  function say(t) { $('msg').textContent = t; }
+  function say(t, busy) { $('msg').textContent = t; $('msg').className = busy ? 'busy' : ''; }
+  $('close').onclick = function () { window.close(); };
   if (!window.opener || !/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(to)) return say('Open this page with the Scan button in the tracker.');
-  if (!window.ZXingWASM) return say('Scanner library did not load. Check internet.');
+
+  function send(text, via) {
+    if (done) return;
+    done = true;
+    window.opener.postMessage({ type: 'tai-qr', nonce: nonce, text: text, via: via }, to);
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    say('Done');
+    window.close();
+  }
+
+  /* ---- 2D scanner: behaves like a very fast keyboard. Works even if there is no camera. ---- */
+  var buffer = '', quiet = null, ready = 'Show the QR code to the camera';
+  function finishScan() {
+    clearTimeout(quiet);
+    var text = buffer.trim(); buffer = '';
+    say(ready);
+    if (text.length >= 6) send(text, 'scanner');
+  }
+  document.addEventListener('keydown', function (e) {
+    var t = e.target, box = t === $('code');
+    // a plain-text QR typed into the box: its first line is a label like "Rsht No :". Take it over.
+    if (!buffer && box && (e.key === 'Enter' || e.key === 'Tab') && /^\s*(Part|Rsht|Rev)\b[^:]*:/i.test(t.value)) {
+      buffer = t.value; t.value = ''; t.blur(); box = false;
+    }
+    if (!buffer && box) { if (e.key !== '{') return; t.blur(); }               // typing by hand
+    var ch = '';
+    if (e.ctrlKey && (e.code === 'KeyJ' || e.code === 'KeyM')) ch = '\n';
+    else if (e.ctrlKey || e.metaKey) return;
+    else if (e.key === 'Enter' || e.key === 'Tab') { if (!buffer) return; ch = '\n'; }
+    else if (e.key.length === 1) ch = e.key;
+    else return;
+    e.preventDefault();                                                       // never let a scan press a button
+    e.stopPropagation();
+    buffer += ch;
+    say('Receiving from scanner…', true);
+    clearTimeout(quiet);
+    var complete = buffer.charAt(0) === '{' && buffer.trim().slice(-1) === '}';
+    quiet = setTimeout(finishScan, complete ? 200 : 700);
+  }, true);
+  $('form').hidden = false;
+  $('form').onsubmit = function (e) {
+    e.preventDefault();
+    var v = $('code').value.trim();
+    if (v) send(v, 'typed');
+  };
+  window.focus();
+
+  /* ---- camera ---- */
+  function noCamera(t) { ready = t; video.hidden = true; say(t); }
+  if (!window.ZXingWASM) return noCamera('Camera reader did not load. Use the 2D scanner or type the number.');
 
   function open(id) {
     if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
     var size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
     if (id) size.deviceId = { exact: id }; else size.facingMode = { ideal: 'environment' };
     return navigator.mediaDevices.getUserMedia({ video: size, audio: false }).then(function (s) {
-      stream = s; video.srcObject = s; say('Show the QR code to the camera');
+      stream = s; video.srcObject = s; say(ready);
       return video.play();
     });
   }
@@ -41,7 +98,7 @@ select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid
       var current = stream.getVideoTracks()[0].getSettings().deviceId;
       cams.forEach(function (c, i) { $('cams').add(new Option(c.label || 'Camera ' + (i + 1), c.deviceId, false, c.deviceId === current)); });
       $('cams').hidden = false;
-      $('cams').onchange = function () { open(this.value).catch(fail); };
+      $('cams').onchange = function () { this.blur(); open(this.value).catch(fail); };
     });
   }
   function read() {
@@ -53,14 +110,12 @@ select,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid
     x.drawImage(video, 0, 0);
     ZXingWASM.readBarcodes(x.getImageData(0, 0, canvas.width, canvas.height), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 }).then(function (r) {
       if (!r.length || !r[0].text) return next();
-      done = true;
-      window.opener.postMessage({ type: 'tai-qr', nonce: nonce, text: r[0].text }, to);
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      say('Done');
-      window.close();
+      send(r[0].text, 'camera');
     }).catch(next);
   }
-  function fail(e) { say(e && e.name === 'NotAllowedError' ? 'Camera is blocked. Allow the camera for this page, then reload.' : 'No camera could be opened.'); }
+  function fail(e) {
+    noCamera((e && e.name === 'NotAllowedError' ? 'Camera is blocked.' : 'No camera could be opened.') + ' Use the 2D scanner or type the number.');
+  }
   open().then(listCameras).then(read).catch(fail);
 })();
 </script>
